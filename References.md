@@ -35,3 +35,6 @@ A dog whistle is a form of coded communication that carries a secondary meaning 
 From Dogwhistles to Bullhorns: Unveiling Coded Rhetoric with Language Models (Julia Mendelsohn et al.)
 Dogwhistles are coded expressions that simultaneously convey one meaning to a broad audience and a second, often hateful or provocative, meaning to a narrow in-group; they are deployed to evade both political repercussions and algorithmic content moderation.
 
+
+**Allen AI glossary backed up version**
+https://web.archive.org/web/20251214173524/https://dogwhistles.allen.ai/glossary

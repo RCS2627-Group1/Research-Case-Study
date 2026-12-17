@@ -1,19 +1,17 @@
 """N-gram frequency analysis of a Reddit dog-whistle comment sample.
 
-Scope
------
-This script performs only:
+Scope:
+
 1. Bigram and trigram extraction from Reddit comment text.
 2. Minimum occurrence/document-frequency filtering.
 3. Ranking by occurrence and document frequency.
 4. Extraction of example comments for high-ranking phrases not listed as
    exact entries in the Silent Signals reference dictionary.
 5. Exact phrase-level comparison of the filtered n-grams with that dictionary.
+6. KWIC (Key Word in Context) extraction for frequent bigram and trigram
+   candidates, including the surrounding sentence and a short token window.
 
-It does not perform the separate assigned-label frequency analysis or
-comment-level dictionary matching. An n-gram absent from the reference
-lexicon is only an unlisted candidate for human review, not a confirmed
-new dog whistle.
+
 """
 
 from __future__ import annotations
@@ -48,6 +46,12 @@ TOP_N = 100
 EXAMPLE_CANDIDATES_PER_N = 10
 EXAMPLES_PER_CANDIDATE = 2
 MAX_EXAMPLE_CHARS_IN_TERMINAL = 350
+
+# New KWIC output: inspect both lexicon-listed and unlisted candidates.
+# Candidates are ranked by document frequency first, then occurrence frequency.
+KWIC_CANDIDATES_PER_N = 100
+KWIC_EXAMPLES_PER_CANDIDATE = 5
+KWIC_WINDOW_TOKENS = 10
 
 REDDIT_REQUIRED_COLUMNS = {"content", "subreddit"}
 DICTIONARY_REQUIRED_COLUMNS = {"dog_whistle"}
@@ -162,7 +166,12 @@ def prepare_documents(reddit_df: pd.DataFrame) -> pd.DataFrame:
     retained for the example metadata. Document frequency therefore means
     number of distinct comment texts, not number of source rows.
     """
-    documents = reddit_df[["content", "subreddit"]].copy()
+    # Keep useful optional metadata for the KWIC export when it is available.
+    metadata_columns = [
+        column for column in ("date", "ingroup", "source")
+        if column in reddit_df.columns
+    ]
+    documents = reddit_df[["content", "subreddit", *metadata_columns]].copy()
     documents = documents.dropna(subset=["content"])
     documents["content"] = documents["content"].astype(str)
     # Use exact comment-text deduplication to match the earlier analysis.
@@ -227,14 +236,17 @@ def extract_and_filter_ngrams(
 
     for row in documents.itertuples(index=False):
         sentence_tokens = tokenize_document(row.content)
-        tokenized_documents.append(
-            {
-                "document_id": row.document_id,
-                "subreddit": row.subreddit,
-                "content": row.content,
-                "sentence_tokens": sentence_tokens,
-            }
-        )
+        row_values = row._asdict()
+        document_record = {
+            "document_id": row.document_id,
+            "subreddit": row.subreddit,
+            "content": row.content,
+            "sentence_tokens": sentence_tokens,
+        }
+        for metadata_column in ("date", "ingroup", "source"):
+            if metadata_column in row_values:
+                document_record[metadata_column] = row_values[metadata_column]
+        tokenized_documents.append(document_record)
 
         for n_value in (2, 3):
             document_ngram_counts = count_ngrams_in_sentences(
@@ -363,6 +375,160 @@ def collect_candidate_examples(
 
 
 # -----------------------------------------------------------------------------
+# KWIC (Key Word in Context) extraction
+# -----------------------------------------------------------------------------
+
+
+def find_first_kwic_context(
+    comment: object,
+    phrase_tokens: list[str],
+    window_tokens: int = KWIC_WINDOW_TOKENS,
+) -> dict[str, object] | None:
+    """Find the first occurrence of a phrase and return its sentence and KWIC window.
+
+    Matching uses the same token pattern and sentence-boundary heuristic as
+    n-gram extraction. The output preserves the original spelling and
+    punctuation of the comment (after decoding HTML entities).
+    """
+    if pd.isna(comment) or not phrase_tokens:
+        return None
+
+    text = unescape(str(comment))
+    sentences = SENTENCE_SPLIT_PATTERN.split(text)
+
+    for sentence_number, sentence in enumerate(sentences, start=1):
+        token_matches = list(TOKEN_PATTERN.finditer(sentence))
+        sentence_tokens = [match.group(0).casefold() for match in token_matches]
+        phrase_length = len(phrase_tokens)
+
+        for token_index in range(len(sentence_tokens) - phrase_length + 1):
+            if sentence_tokens[token_index:token_index + phrase_length] != phrase_tokens:
+                continue
+
+            phrase_start_match = token_matches[token_index]
+            phrase_end_match = token_matches[token_index + phrase_length - 1]
+
+            left_start_index = max(0, token_index - window_tokens)
+            right_end_index = min(
+                len(token_matches), token_index + phrase_length + window_tokens
+            )
+
+            left_start_char = token_matches[left_start_index].start()
+            right_end_char = token_matches[right_end_index - 1].end()
+            phrase_start_char = phrase_start_match.start()
+            phrase_end_char = phrase_end_match.end()
+
+            return {
+                "sentence_number": sentence_number,
+                "kwic_left": sentence[left_start_char:phrase_start_char].strip(),
+                "kwic_phrase": sentence[phrase_start_char:phrase_end_char],
+                "kwic_right": sentence[phrase_end_char:right_end_char].strip(),
+                "context_sentence": sentence.strip(),
+            }
+
+    return None
+
+
+def spread_sample_positions(total: int, limit: int) -> list[int]:
+    """Choose reproducible positions spread across the matching-document list."""
+    if total <= 0 or limit <= 0:
+        return []
+    if total <= limit:
+        return list(range(total))
+    if limit == 1:
+        return [total // 2]
+    return [round(index * (total - 1) / (limit - 1)) for index in range(limit)]
+
+
+def collect_kwic_examples(
+    filtered_tables: dict[int, pd.DataFrame],
+    tokenized_documents: list[dict[str, object]],
+    dictionary_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Export KWIC examples for frequent listed and unlisted bigrams/trigrams.
+
+    For each n-gram, the function first collects at most one example per
+    distinct comment, then selects up to KWIC_EXAMPLES_PER_CANDIDATE examples
+    spread across the dataset order. This avoids returning five repetitions
+    from one comment and makes the sample reproducible.
+    """
+    lexicon_terms = {
+        normalize_phrase(term)
+        for term in dictionary_df["dog_whistle"].dropna()
+        if normalize_phrase(term)
+    }
+    records: list[dict[str, object]] = []
+
+    for n_value in (2, 3):
+        table = filtered_tables[n_value]
+        if table.empty:
+            continue
+
+        candidates = table.sort_values(
+            ["document_frequency", "occurrence_frequency", "ngram"],
+            ascending=[False, False, True],
+        ).head(KWIC_CANDIDATES_PER_N)
+
+        for candidate in candidates.itertuples(index=False):
+            phrase_tokens = str(candidate.ngram).split()
+            matching_documents: list[dict[str, object]] = []
+
+            for document in tokenized_documents:
+                sentence_tokens = document["sentence_tokens"]
+                occurrences = count_phrase_in_sentences(
+                    sentence_tokens, phrase_tokens
+                )
+                if occurrences == 0:
+                    continue
+
+                context = find_first_kwic_context(
+                    document["content"], phrase_tokens, KWIC_WINDOW_TOKENS
+                )
+                if context is None:
+                    # Defensive check: token-level counting and KWIC matching
+                    # should agree because they use the same tokenisation.
+                    continue
+
+                matching_documents.append(
+                    {
+                        "n": n_value,
+                        "ngram": candidate.ngram,
+                        "occurrence_frequency": candidate.occurrence_frequency,
+                        "document_frequency": candidate.document_frequency,
+                        "reference_status": (
+                            "listed_in_silent_signals"
+                            if candidate.ngram in lexicon_terms
+                            else "not_listed_exactly_in_silent_signals"
+                        ),
+                        "document_id": document["document_id"],
+                        "subreddit": document["subreddit"],
+                        "occurrences_in_this_comment": occurrences,
+                        **context,
+                        "full_comment": document["content"],
+                        **{
+                            column: document[column]
+                            for column in ("date", "ingroup", "source")
+                            if column in document
+                        },
+                    }
+                )
+
+            selected_positions = spread_sample_positions(
+                len(matching_documents), KWIC_EXAMPLES_PER_CANDIDATE
+            )
+            records.extend(matching_documents[position] for position in selected_positions)
+
+    columns = [
+        "n", "ngram", "occurrence_frequency", "document_frequency",
+        "reference_status", "document_id", "subreddit",
+        "occurrences_in_this_comment", "sentence_number", "kwic_left",
+        "kwic_phrase", "kwic_right", "context_sentence", "full_comment",
+        "date", "ingroup", "source",
+    ]
+    return pd.DataFrame(records, columns=columns)
+
+
+# -----------------------------------------------------------------------------
 # Main execution
 # -----------------------------------------------------------------------------
 
@@ -374,7 +540,7 @@ def main() -> None:
     reddit_df, dictionary_df = load_inputs()
     documents = prepare_documents(reddit_df)
 
-    print("=" * 72)
+    
     print("N-GRAM FREQUENCY ANALYSIS")
     print(f"Reddit rows: {len(reddit_df):,}")
     print(f"Distinct comment texts (documents): {len(documents):,}")
@@ -425,6 +591,20 @@ def main() -> None:
         encoding="utf-8-sig",
     )
 
+    # Export KWIC contexts for high-ranking candidates, including both
+    # lexicon-listed and unlisted phrases. This is a separate contextual review
+    # file; it does not automatically classify any occurrence as coded.
+    kwic_df = collect_kwic_examples(
+        filtered_tables, tokenized_documents, dictionary_df
+    )
+    kwic_path = OUTPUT_DIR / "kwic_context_examples.csv"
+    kwic_df.to_csv(kwic_path, index=False, encoding="utf-8-sig")
+    print(
+        f"\nKWIC examples exported: {len(kwic_df):,} "
+        f"({KWIC_CANDIDATES_PER_N} candidate limit per n-gram size; "
+        f"up to {KWIC_EXAMPLES_PER_CANDIDATE} comments per candidate)"
+    )
+
     # Example comments are collected only for high-ranking n-grams not listed
     # as exact entries in the Silent Signals lexicon.
     examples_df = collect_candidate_examples(
@@ -450,13 +630,9 @@ def main() -> None:
             )
             print(f"Comment: {comment}")
 
-    print("\n"f"Results directory: {OUTPUT_DIR}")
-    print(
-        "Interpretation note: an n-gram absent from the reference lexicon is "
-        "not necessarily a new dog whistle. It is an unlisted phrase for "
-        "further examination. A lexicon match also does not establish coded "
-        "usage in a particular comment."
-    )
+
+    print(f"Results directory: {OUTPUT_DIR}")
+    print(f"KWIC contexts: {kwic_path}")
 
 
 if __name__ == "__main__":

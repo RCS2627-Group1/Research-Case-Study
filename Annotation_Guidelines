@@ -1,0 +1,29 @@
+Dog Whistle Annotation Guidelines
+
+The objective is to determine whether a candidate expression functions as a dog whistle in its specific context.
+
+A dog whistle is an indirect or coded expression that communicates an ideological, political, discriminatory, exclusionary, or socially charged message to a particular audience, while retaining an apparently innocent or ambiguous surface meaning.
+
+Available Labels
+
+1.⁠ ⁠CODED: The expression is used to communicate an implied ideological, political, discriminatory, or exclusionary message. The context provides reasonable evidence of this coded function.
+
+2.⁠ ⁠NOT CODED: The expression is used literally, neutrally, ordinarily, or in an unrelated context. This also includes instances where the expression is merely discussed, quoted, or criticised rather than used as a coded signal.
+
+3.⁠ ⁠UNCERTAIN: The context is insufficient or ambiguous, and there is not enough evidence to confidently determine whether the expression is functioning as a dog whistle.
+
+Annotation Instructions
+
+•⁠  Read the content in the "content" column.
+•⁠  Look up the dog whistle in the "dog_whistle" column in the glossary.
+⁠•⁠  Evaluate the expression in the context of the sentence and surrounding post. Is the expression used in the sense that is defined in the glossary?
+•⁠  YES: choose the label CODED. NO: choose the label NOT CODED. ⁠If both coded and ordinary interpretations are plausible and the context does not resolve the ambiguity, select UNCERTAIN.
+•⁠  ⁠Do not label an expression as CODED simply because it appears in the glossary.
+•⁠  ⁠Do not assume that an expression has the same meaning in every occurrence.
+•⁠  ⁠Look for contextual evidence of implied meaning, ideological associations, group references, or exclusionary messaging.
+•⁠  ⁠Do not infer the author's intention without textual evidence.
+•⁠  ⁠Do not automatically classify offensive or controversial statements as dog whistles.
+
+
+Annotate the usage of the expression in context, not the expression in isolation.
+When uncertain, do not guess. Use UNCERTAIN.
